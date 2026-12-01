@@ -12,12 +12,12 @@ input_number:
     initial: 58
 
   epfskate_referenz_reichweite_25c:
-    name: "Scooter Referenz-Reichweite (25°C)"
+    name: "EPF Skate Referenz-Reichweite (25°C)"
     min: 10
     max: 120
     unit_of_measurement: "km"
     initial: 35
-    
+
 sensor:
   - platform: derivative
     source: sensor.grillplats_plug_leistung_3
@@ -26,14 +26,12 @@ sensor:
     unit_time: min
     time_window: "00:03:00"
 
-
   - platform: derivative
     source: sensor.schlafzimmer_escooter_schnelllader_leistung
     name: "Scooter Schnellader Charger Power Derivative"
     unique_id: scooter_schnelllader_charger_power_derivative
     unit_time: min
     time_window: "00:03:00"
-
 
   - platform: derivative
     source: sensor.schlafzimmer_epfsakate_leistung
@@ -42,8 +40,10 @@ sensor:
     unit_time: min
     time_window: "00:03:00"
 
-
 template:
+  # ==========================================
+  # 1. ePF-2 PRO — 3 A STANDARDLADER
+  # ==========================================
   - sensor:
       # 1. Sensor für die geladenen Kilometer (basierend auf 12,6 Wh/km)
       - name: "Scooter Geladene Kilometer"
@@ -98,32 +98,30 @@ template:
         unit_of_measurement: "V"
         device_class: voltage
         state: >
-          {% set watt = states('sensor.grillplats_plug_leistung_3') | float(0) %}
-          {% set last_v = this.state | float(0) %}
-          {% set is_stable = is_state('binary_sensor.scooter_ladevorgang_stabil', 'on') %}
-          {% if watt > 10 %}
-            {% if is_stable %}
-              {% if watt > 130 %}
-                {# CC-Phase: Wir berechnen den Wert und halten den Höchststand #}
-                {% set current_calc = (watt * 0.2957) | round(1) %}
-                {% set peak = [current_calc, last_v] | max %}
-                {# Das hier ist die sichere Schreibweise für das Limit von 54.4V #}
-                {{ [peak, 54.4] | min }}
-              {% else %}
-                {# CV-Phase: Watt sinken am Ende #}
-                54.4
-              {% endif %}
-            {% else %}
-              {# Während der 10s Einschaltphase halten wir 0 oder den alten Wert #}
+          {%- set charger_current = 3.0 -%}
+          {%- set charger_efficiency = 92 -%}
+          {%- set cc_min_power = 120.0 -%}
+          {%- set watt = states('sensor.grillplats_plug_leistung_3') | float(0) -%}
+          {%- set derive = states('sensor.scooter_charger_power_derivative') | float(0) -%}
+          {%- set last_v = this.state | float(0) if this is defined else 0 -%}
+          {%- set is_stable = is_state('binary_sensor.scooter_ladevorgang_stabil', 'on') -%}
+          {%- if watt > 10 -%}
+            {%- if is_stable -%}
+              {%- if last_v < 54.6 and watt >= cc_min_power and derive > -0.7 -%}
+                {%- set v_calc = ((watt * (charger_efficiency / 100)) / charger_current) | round(1) -%}
+                {%- set peak = [v_calc, last_v] | max -%}
+                {{ [peak, 54.6] | min }}
+              {%- else -%}
+                54.6
+              {%- endif -%}
+            {%- else -%}
               {{ last_v if last_v > 0 else 0 }}
-            {% endif %}
-          {% else %}
-            {# Reset wenn Stecker gezogen #}
+            {%- endif -%}
+          {%- else -%}
             0
-          {% endif %}
+          {%- endif -%}
 
   # 1. DER ANKER (Trigger-basiert)
-  # Er merkt sich EINMALIG beim Einstecken, wie voll der Akku war.
   - trigger:
       - platform: numeric_state
         entity_id: sensor.grillplats_plug_leistung_3
@@ -138,8 +136,7 @@ template:
           {% set ref_range = states('sensor.scooter_referenz_reichweite_aktuell') | float(50) %}
           {{ ((soc / 100) * ref_range) | round(0) }}
 
-  # 2. DIE LIVE-ANZEIGE (Normaler Template-Sensor)
-  # Dieser Sensor rechnet bei jeder Änderung der geladenen km sofort neu.
+  # 2. DIE LIVE-ANZEIGE
   - sensor:
       - name: "Scooter Dynamische Gesamt-Reichweite"
         unique_id: scooter_total_range_dynamic
@@ -162,6 +159,7 @@ template:
           {%- set charger_current = 3.0 -%}
           {%- set charger_efficiency = 92 -%}
           {%- set cc_min_power = 130.0 -%}
+          {%- set last_soc = (this.state | float(0)) | round(0) if this is defined else 0 -%}
           {%- set derive = states('sensor.scooter_charger_power_derivative') | float(none) -%}
           {%- set charger_power = states('sensor.grillplats_plug_leistung_3') | float(none) -%}
           {%- set is_stable = is_state('binary_sensor.scooter_ladevorgang_stabil', 'on') -%}
@@ -201,10 +199,12 @@ template:
           {%-     endif -%}
           {%-   endif -%}
           {%- else -%}
-          {{    (this.state | float(0)) | round(0) if this is defined else 0 }}
+          {{    100 if last_soc >= 98 else last_soc }}
           {%- endif -%}
 
-          
+  # ==========================================
+  # 2. ePF-2 PRO — 4,5 A SCHNELLLADER
+  # ==========================================
   - sensor:
       # 1. Sensor für die geladenen Kilometer (basierend auf 12,6 Wh/km)
       - name: "Scooter Schnelllader Geladene Kilometer"
@@ -234,7 +234,7 @@ template:
         unit_of_measurement: "km"
         device_class: distance
         state: >
-          {% set t = state_attr('weather.forecast_home','temperature') | float(25) %}
+          {% set t = state_attr('weather.forecast_home', 'temperature') | float(25) %}
           {% set range_25c = states('input_number.scooter_referenz_reichweite_25c') | float(50) %}
           {{ (range_25c * (0.01538 * t + 0.61538)) | round(1) }}
 
@@ -259,32 +259,30 @@ template:
         unit_of_measurement: "V"
         device_class: voltage
         state: >
-          {% set watt = states('sensor.schlafzimmer_escooter_schnelllader_leistung') | float(0) %}
-          {% set last_v = this.state | float(0) %}
-          {% set is_stable = is_state('binary_sensor.scooter_schnelllader_ladevorgang_stabil', 'on') %}
-          {% if watt > 10 %}
-            {% if is_stable %}
-              {% if watt > 195 %}
-                {# CC-Phase (4,5A): Schwelle auf 195W und Faktor auf 0.1971 angepasst #}
-                {% set current_calc = (watt * 0.1971) | round(1) %}
-                {% set peak = [current_calc, last_v] | max %}
-                {# Limit von 54.4V #}
-                {{ [peak, 54.4] | min }}
-              {% else %}
-                {# CV-Phase: Watt sinken am Ende unter 195W #}
-                54.4
-              {% endif %}
-            {% else %}
-              {# Während der 10s Einschaltphase halten wir 0 oder den alten Wert #}
+          {%- set charger_current = 4.5 -%}
+          {%- set charger_efficiency = 92 -%}
+          {%- set cc_min_power = 180.0 -%}
+          {%- set watt = states('sensor.schlafzimmer_escooter_schnelllader_leistung') | float(0) -%}
+          {%- set derive = states('sensor.scooter_schnelllader_charger_power_derivative') | float(0) -%}
+          {%- set last_v = this.state | float(0) if this is defined else 0 -%}
+          {%- set is_stable = is_state('binary_sensor.scooter_schnelllader_ladevorgang_stabil', 'on') -%}
+          {%- if watt > 10 -%}
+            {%- if is_stable -%}
+              {%- if last_v < 54.6 and watt >= cc_min_power and derive > -1.0 -%}
+                {%- set v_calc = ((watt * (charger_efficiency / 100)) / charger_current) | round(1) -%}
+                {%- set peak = [v_calc, last_v] | max -%}
+                {{ [peak, 54.6] | min }}
+              {%- else -%}
+                54.6
+              {%- endif -%}
+            {%- else -%}
               {{ last_v if last_v > 0 else 0 }}
-            {% endif %}
-          {% else %}
-            {# Reset wenn Stecker gezogen #}
+            {%- endif -%}
+          {%- else -%}
             0
-          {% endif %}
+          {%- endif -%}
 
   # 1. DER ANKER (Trigger-basiert)
-  # Er merkt sich EINMALIG beim Einstecken, wie voll der Akku war.
   - trigger:
       - platform: numeric_state
         entity_id: sensor.schlafzimmer_escooter_schnelllader_leistung
@@ -299,8 +297,7 @@ template:
           {% set ref_range = states('sensor.scooter_schnelllader_referenz_reichweite_aktuell') | float(50) %}
           {{ ((soc / 100) * ref_range) | round(0) }}
 
-  # 2. DIE LIVE-ANZEIGE (Normaler Template-Sensor)
-  # Dieser Sensor rechnet bei jeder Änderung der geladenen km sofort neu.
+  # 2. DIE LIVE-ANZEIGE
   - sensor:
       - name: "Scooter Schnelllader Dynamische Gesamt-Reichweite"
         unique_id: scooter_schnelllader_total_range_dynamic
@@ -322,10 +319,13 @@ template:
         state: >
           {%- set charger_current = 4.5 -%}
           {%- set charger_efficiency = 92 -%}
+          {%- set cc_min_power = 190.0 -%}
+          {%- set last_soc = (this.state | float(0)) | round(0) if this is defined else 0 -%}
           {%- set derive = states('sensor.scooter_schnelllader_charger_power_derivative') | float(none) -%}
           {%- set charger_power = states('sensor.schlafzimmer_escooter_schnelllader_leistung') | float(none) -%}
-          {%- if charger_power != none and charger_power > 5 and derive != none -%}
-          {%-   if derive > 0 -%}
+          {%- set is_stable = is_state('binary_sensor.scooter_schnelllader_ladevorgang_stabil', 'on') -%}
+          {%- if charger_power != none and charger_power > 10 and is_stable and derive != none -%}
+          {%-   if charger_power >= cc_min_power and derive > -1.0 -%}
           {%-     set v_est = (charger_power * (charger_efficiency / 100)) / charger_current -%}
           {%-     set table = [
                     [39.70, 0], [41.40, 5], [43.20, 10], [45.20, 20], [46.65, 30],
@@ -360,9 +360,12 @@ template:
           {%-     endif -%}
           {%-   endif -%}
           {%- else -%}
-          {{    (this.state | float(0)) | round(0) if this is defined else 0 }}
+          {{    100 if last_soc >= 98 else last_soc }}
           {%- endif -%}
 
+  # ==========================================
+  # 3. EPF SKATE — 2 A LADER
+  # ==========================================
   - sensor:
       # 1. Sensor für die geladenen Kilometer (basierend auf 14,39 Wh/km ab Steckdose)
       - name: "EPF Skate Geladene Kilometer"
@@ -417,32 +420,30 @@ template:
         unit_of_measurement: "V"
         device_class: voltage
         state: >
-          {% set watt = states('sensor.schlafzimmer_epfsakate_leistung') | float(0) %}
-          {% set last_v = this.state | float(0) %}
-          {% set is_stable = is_state('binary_sensor.epf_skate_ladevorgang_stabil', 'on') %}
-          {% if watt > 5 %}
-            {% if is_stable %}
-              {% if watt > 85 %}
-                {# CC-Phase (2A, ~92% Wirkungsgrad): 0.92 / 2.0 = 0.46 #}
-                {% set current_calc = (watt * 0.46) | round(1) %}
-                {% set peak = [current_calc, last_v] | max %}
-                {# Limit von 54.6V laut Akku-Typenschild #}
+          {%- set charger_current = 2.0 -%}
+          {%- set charger_efficiency = 92 -%}
+          {%- set cc_min_power = 80.0 -%}
+          {%- set watt = states('sensor.schlafzimmer_epfsakate_leistung') | float(0) -%}
+          {%- set derive = states('sensor.epf_skate_charger_power_derivative') | float(0) -%}
+          {%- set last_v = this.state | float(0) if this is defined else 0 -%}
+          {%- set is_stable = is_state('binary_sensor.epf_skate_ladevorgang_stabil', 'on') -%}
+          {%- if watt > 5 -%}
+            {%- if is_stable -%}
+              {%- if last_v < 54.6 and watt >= cc_min_power and derive > -0.5 -%}
+                {%- set v_calc = ((watt * (charger_efficiency / 100)) / charger_current) | round(1) -%}
+                {%- set peak = [v_calc, last_v] | max -%}
                 {{ [peak, 54.6] | min }}
-              {% else %}
-                {# CV-Phase: Leistung sinkt am Ende unter 85W #}
+              {%- else -%}
                 54.6
-              {% endif %}
-            {% else %}
-              {# Während der 10s Einschaltphase alten Wert halten #}
+              {%- endif -%}
+            {%- else -%}
               {{ last_v if last_v > 0 else 0 }}
-            {% endif %}
-          {% else %}
-            {# Reset wenn Stecker gezogen oder Standby #}
+            {%- endif -%}
+          {%- else -%}
             0
-          {% endif %}
+          {%- endif -%}
 
   # 1. DER ANKER (Trigger-basiert)
-  # Merkt sich EINMALIG beim Einstecken, wie voll der Akku war.
   - trigger:
       - platform: numeric_state
         entity_id: sensor.schlafzimmer_epfsakate_leistung
@@ -457,8 +458,7 @@ template:
           {% set ref_range = states('sensor.epf_skate_referenz_reichweite_aktuell') | float(32.6) %}
           {{ ((soc / 100) * ref_range) | round(0) }}
 
-  # 2. DIE LIVE-ANZEIGE (Normaler Template-Sensor)
-  # Rechnet bei jeder Änderung der geladenen km sofort neu.
+  # 2. DIE LIVE-ANZEIGE
   - sensor:
       - name: "EPF Skate Dynamische Gesamt-Reichweite"
         unique_id: schlafzimmer_epfsakate_total_range_dynamic
@@ -481,6 +481,7 @@ template:
           {%- set charger_current = 2.0 -%}
           {%- set charger_efficiency = 92 -%}
           {%- set cc_min_power = 85.0 -%}
+          {%- set last_soc = (this.state | float(0)) | round(0) if this is defined else 0 -%}
           {%- set derive = states('sensor.epf_skate_charger_power_derivative') | float(none) -%}
           {%- set charger_power = states('sensor.schlafzimmer_epfsakate_leistung') | float(none) -%}
           {%- set is_stable = is_state('binary_sensor.epf_skate_ladevorgang_stabil', 'on') -%}
@@ -510,7 +511,7 @@ template:
           {{      ns.soc | round(0) }}
           {%-   else -%}
           {%-     set p_start = (54.6 * charger_current) / (charger_efficiency / 100) -%}
-          {%-     set p_end = 15.0 -%}
+          {%-     set p_end = 22.0 -%}
           {%-     if charger_power >= p_start -%}
           {{        90 }}
           {%-     elif charger_power <= p_end -%}
@@ -520,8 +521,9 @@ template:
           {%-     endif -%}
           {%-   endif -%}
           {%- else -%}
-          {{    (this.state | float(0)) | round(0) if this is defined else 0 }}
+          {{    100 if last_soc >= 98 else last_soc }}
           {%- endif -%}
+
 ```
 
 Dashboard:
